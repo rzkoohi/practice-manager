@@ -1,35 +1,94 @@
 # Practice Manager — Local Psychotherapy Practice Management
 
-A polished, locally hosted practice management application for a
-psychotherapist: patients, recurring weekly appointments, sessions with
-notes, payments, a weekly calendar, and personal meetings — with full
-Persian (RTL + Jalali dates) and English support.
+A locally hosted practice management application for a psychotherapist:
+patients, recurring weekly appointments, sessions with notes, payments,
+a weekly calendar, and personal meetings — with full Persian
+(RTL + Jalali dates) and English support.
 
-Everything runs on your own computer. No cloud services, no external
+Everything runs on **your own computer**. No cloud services, no external
 databases, no data ever leaves the machine.
 
 ---
 
-## Quick start (no command line needed)
+# 🚀 Installation — Step by Step (Windows)
 
-1. Install Python 3.10+ from https://python.org (check "Add to PATH").
-2. Install the dependencies once:
+Follow these steps **in order**. Each step is done only once.
+
+## Step 1 — Install Python
+
+1. Download Python from: **https://www.python.org/downloads/**
+   (click the big yellow "Download Python 3.x.x" button)
+2. Run the downloaded file.
+3. ⚠️ **IMPORTANT — on the first install screen, TICK the box
+   "Add python.exe to PATH"** (bottom of the screen), then click
+   "Install Now" and wait for it to finish.
+
+## Step 2 — Download the app
+
+1. On this page (GitHub), click the green **"<> Code"** button.
+2. Click **"Download ZIP"**.
+3. Extract (unzip) the downloaded folder somewhere easy, e.g. your
+   **Documents** folder. You will get a folder named
+   `practice-manager-main`.
+
+> Prefer Git? Instead: `git clone
+> https://github.com/rzkoohi/practice-manager.git`
+
+## Step 3 — Install the two required packages (one time)
+
+1. Open the **Start Menu**, type `cmd`, press Enter (opens a black
+   command window).
+2. Copy-paste this command and press Enter — it moves you into the
+   app folder (adjust the path if you extracted it somewhere else):
+   ```
+   cd "%USERPROFILE%\Documents\practice-manager-main"
+   ```
+3. Now install the packages:
    ```
    pip install -r requirements.txt
    ```
-3. Double-click **`Start Practice Manager.bat`**.
-   Your browser opens automatically at http://127.0.0.1:8765
+4. Wait until it finishes (you should see "Successfully installed …").
 
-### Initial login
+## Step 4 — Launch the app
+
+**Double-click `Start Practice Manager.bat`** inside the app folder.
+
+- A black window opens (this is the server — **keep it open** while
+  using the app).
+- Your web browser opens automatically at: **http://127.0.0.1:8765**
+  (If it doesn't open, type that address into your browser manually.)
+
+## Step 5 — Log in
 
 | Username | Password    |
 |----------|-------------|
 | `admin`  | `abcd/1234` |
 
-**Change this password immediately** in Settings → Change administrator
-password.
+🔐 **Change this password immediately:** after logging in, go to
+**Settings → Change administrator password**.
 
-### Manual start (optional)
+---
+
+## Daily use
+
+1. Double-click **`Start Practice Manager.bat`**.
+2. Open http://127.0.0.1:8765 in your browser (usually opens by itself).
+3. When done, close the black window (or press `Ctrl+C` in it) to stop.
+
+Your data is saved automatically in `data\practice.db` inside the app
+folder. **To back up everything, just copy that one file.**
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "python is not recognized" | Python was installed without PATH. Re-run the Python installer → choose "Modify" → tick "Add python.exe to PATH". |
+| "pip is not recognized" | Same fix as above. |
+| Browser shows "can't reach this page" | Make sure the black server window is open, then reload http://127.0.0.1:8765 |
+| Port 8765 already in use | Close other programs using it, or restart the computer and try again. |
+| Forgot the password | Delete `data\practice.db` to reset (⚠️ this erases all patients/sessions) — or ask a technician to reset it in the database. |
+
+## Manual start (alternative to the .bat file)
 
 ```
 python run.py
@@ -58,7 +117,7 @@ practice-manager/
 │   ├── jalali.js              # Browser-side Jalali conversion (same algorithm)
 │   └── style.css              # Calm, warm, minimalist design system
 ├── tests/
-│   └── test_app.py            # 22 tests: API, calendar, payments, Jalali, security
+│   └── test_app.py            # 23 tests: API, calendar, payments, Jalali, security
 └── data/
     ├── practice.db            # SQLite database (created on first run)
     └── .secret_key            # Cookie-signing key (created on first run)
@@ -124,7 +183,7 @@ file to back up everything. Deleting it resets the application.
 python -m unittest discover -s tests -v
 ```
 
-**Result: 22/22 passing** — covering login/CSRF, password change, patient
+**Result: 23/23 passing** — covering login/CSRF, password change, patient
 CRUD, archive/restore with history preserved, search & tag filtering,
 session notes persistence, price snapshotting, partial & full payments,
 recurring appointment expansion with cancel/reschedule exceptions,
