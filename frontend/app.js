@@ -5,6 +5,7 @@
   // ---------------------------------------------------------------- state
   const S = {
     lang: localStorage.getItem('pm_lang') || 'en',
+    theme: localStorage.getItem('pm_theme') || 'system',  // light | dark | system
     csrf: '',
     me: null,
     settings: {},
@@ -77,6 +78,11 @@
   function dayName(idx) { return t(DAY_KEYS[idx]); }
 
   // ---------------------------------------------------------------- api
+  // Per-path retry bookkeeping: each endpoint may auto-recover from a
+  // stale CSRF token at most twice, so a genuinely broken state can
+  // never loop forever.
+  const _csrfRetries = {};
+
   async function api(path, opts) {
     opts = opts || {};
     const res = await fetch('/api' + path, {
@@ -88,6 +94,27 @@
       credentials: 'same-origin',
     });
     if (res.status === 401) { renderLogin(); throw new Error('unauthorized'); }
+    // CSRF token can go stale (e.g. a second tab re-logged in and the
+    // cookie rotated, or a duplicate cookie makes the browser send the
+    // wrong one). Refresh it and retry — for ANY method, since even
+    // bodyless requests (DELETE) are CSRF-protected server-side.
+    if (res.status === 403 && (_csrfRetries[path] || 0) < 2) {
+      let fresh = '';
+      try {
+        const me = await (await fetch('/api/me', { credentials: 'same-origin' })).json();
+        fresh = (me && me.csrf_token) || '';
+      } catch (e) { /* fall through to the original error */ }
+      if (!fresh) {
+        // Fallback: read the token straight from the cookie.
+        const m = document.cookie.match(/(?:^|;\s*)pm_csrf=([^;]+)/);
+        fresh = m ? decodeURIComponent(m[1]) : '';
+      }
+      if (fresh) {
+        S.csrf = fresh;
+        _csrfRetries[path] = (_csrfRetries[path] || 0) + 1;
+        return api(path, opts);
+      }
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || 'Request failed');
     return data;
@@ -138,6 +165,7 @@
     const full = cfg.full ? ' full' : '';
     let input = '';
     const v = cfg.value == null ? '' : cfg.value;
+    const ph = cfg.placeholder ? ' placeholder="' + esc(cfg.placeholder) + '"' : '';
     switch (cfg.type) {
       case 'long_text':
         input = '<textarea id="' + id + '" rows="4">' + esc(v) + '</textarea>'; break;
@@ -163,8 +191,8 @@
         break;
       }
       default:
-        input = '<input type="text" id="' + id + '" value="' + esc(v) + '"' +
-          (cfg.attrs || '') + '>';
+        input = '<input type="' + (cfg.type === 'password' ? 'password' : 'text') + '"' +
+          ' id="' + id + '" value="' + esc(v) + '"' + (cfg.attrs || '') + ph + '>';
     }
     return '<div class="form-field' + full + '"><label for="' + id + '">' + esc(cfg.label) +
       (cfg.required ? ' *' : '') + '</label>' + input + '</div>';
@@ -215,12 +243,40 @@
     document.documentElement.lang = lang;
   }
 
+  // ---------------------------------------------------------------- theme
+  const THEME_ORDER = ['light', 'dark', 'system'];
+  const _darkQuery = window.matchMedia
+    ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function applyTheme() {
+    const dark = S.theme === 'dark' ||
+      (S.theme === 'system' && _darkQuery && _darkQuery.matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  }
+  function cycleTheme() {
+    const i = THEME_ORDER.indexOf(S.theme);
+    S.theme = THEME_ORDER[(i + 1) % THEME_ORDER.length];
+    localStorage.setItem('pm_theme', S.theme);
+    applyTheme();
+    const btn = $('#theme-toggle');
+    if (btn) btn.textContent = themeIcon() + ' ' + t('theme_' + S.theme);
+  }
+  function themeIcon() {
+    return S.theme === 'dark' ? '🌙' : S.theme === 'light' ? '☀️' : '🖥️';
+  }
+  if (_darkQuery && _darkQuery.addEventListener) {
+    // Follow OS theme changes live while in "system" mode.
+    _darkQuery.addEventListener('change', () => {
+      if (S.theme === 'system') { applyTheme(); refreshAll(); }
+    });
+  }
+
   function renderShell() {
     const nav = [
       ['dashboard', t('dashboard'), 'M3 12l9-9 9 9M5 10v10h5v-6h4v6h5V10'],
       ['patients', t('patients'), 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75'],
       ['calendar', t('calendar'), 'M8 2v4M16 2v4M3 8h18M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z'],
       ['payments', t('payments'), 'M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6'],
+      ['chat', t('ai_chat'), 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z'],
       ['settings', t('settings'), 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z'],
     ];
     $('#app').innerHTML =
@@ -231,6 +287,7 @@
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>' +
           esc(label) + '</button>').join('') +
         '<div class="sidebar-footer">' +
+          '<button class="nav-item" id="theme-toggle">' + themeIcon() + ' ' + esc(t('theme_' + S.theme)) + '</button>' +
           '<button class="nav-item" id="lang-toggle">' + (isFa() ? 'English' : 'فارسی') + '</button>' +
           '<button class="nav-item" id="logout-btn">' + esc(t('logout')) + '</button>' +
         '</div>' +
@@ -238,6 +295,7 @@
       '<main class="main" id="main"></main>';
     document.querySelectorAll('.nav-item[data-page]').forEach(b =>
       b.onclick = () => navigate(b.dataset.page));
+    $('#theme-toggle').onclick = cycleTheme;
     $('#lang-toggle').onclick = () => { setLang(isFa() ? 'en' : 'fa'); refreshAll(); };
     $('#logout-btn').onclick = async () => { await api('/logout', { method: 'POST' }); renderLogin(); };
   }
@@ -271,6 +329,7 @@
       else if (S.route.page === 'patient') await renderPatientProfile(main, S.route.param);
       else if (S.route.page === 'calendar') await renderCalendar(main);
       else if (S.route.page === 'payments') await renderPayments(main);
+      else if (S.route.page === 'chat') await renderChat(main);
       else if (S.route.page === 'settings') await renderSettings(main);
       else await renderDashboard(main);
     } catch (e) {
@@ -1119,6 +1178,184 @@
   }
 
   // ---------------------------------------------------------------- settings
+  // ---------------------------------------------------------------- AI chat
+  function chatBubble(role, content) {
+    return '<div class="chat-msg ' + role + '"><div class="chat-bubble">' +
+      esc(content) + '</div></div>';
+  }
+
+  // Short date/time label for conversation cards, e.g. "1404-10-25 16:30"
+  function fmtConvTime(sqliteTs) {
+    if (!sqliteTs) return '';
+    const iso = sqliteTs.replace(' ', 'T');
+    const d = new Date(iso + (iso.endsWith('Z') ? '' : 'Z'));
+    if (isNaN(d)) return sqliteTs;
+    const datePart = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+      '-' + String(d.getDate()).padStart(2, '0');
+    const timePart = String(d.getHours()).padStart(2, '0') + ':' +
+      String(d.getMinutes()).padStart(2, '0');
+    if (isFa()) {
+      try { return Jalali.formatJalaali(datePart, { faDigits: true }) + ' ' + timePart; }
+      catch (e) { return datePart + ' ' + timePart; }
+    }
+    return datePart.split('-').reverse().join('/') + ' ' + timePart;
+  }
+
+  function chatPreview(text, words) {
+    const w = String(text || '').trim().split(/\s+/);
+    const s = w.slice(0, words || 25).join(' ');
+    return s.length > 120 ? s.slice(0, 120) + '…' : s;
+  }
+
+  async function renderChat(main) {
+    main.classList.add('main-wide');
+    main.innerHTML =
+      '<div class="page-header"><div>' +
+        '<div class="page-title">' + esc(t('ai_chat')) + '</div>' +
+        '<div class="page-sub" id="chat-sub">' + esc(t('chat_new_sub')) + '</div></div>' +
+        '<div class="header-actions">' +
+          '<button class="btn btn-primary" id="chat-new">' + esc(t('chat_new')) + '</button>' +
+        '</div></div>' +
+      '<div class="chat-layout">' +
+        '<div class="chat-wrap card">' +
+          '<div class="chat-log" id="chat-log"></div>' +
+          '<form class="chat-input-row" id="chat-form">' +
+            '<input type="text" id="chat-input" placeholder="' + esc(t('chat_placeholder')) + '" autocomplete="off" dir="' + (isFa() ? 'rtl' : 'ltr') + '">' +
+            '<button class="btn btn-primary" id="chat-send" type="submit">' + esc(t('chat_send')) + '</button>' +
+          '</form>' +
+        '</div>' +
+        '<aside class="chat-side">' +
+          '<div class="chat-side-title">' + esc(t('chat_history')) + '</div>' +
+          '<div class="chat-conv-list" id="chat-conv-list"></div>' +
+        '</aside>' +
+      '</div>';
+
+    const log = $('#chat-log');
+    const input = $('#chat-input');
+    const sendBtn = $('#chat-send');
+    const sub = $('#chat-sub');
+    let busy = false;
+    let currentCid = null;   // conversation currently open (null = new chat)
+    let messages = [];
+
+    function scrollBottom() { log.scrollTop = log.scrollHeight; }
+    function paint(messages, waiting) {
+      let html = messages.length
+        ? messages.map(m => chatBubble(m.role, m.content)).join('')
+        : '<div class="empty-note">' + esc(t('chat_empty')) + '</div>';
+      if (waiting) {
+        html += '<div class="chat-msg assistant"><div class="chat-bubble chat-waiting">' +
+          '<span class="dot-pulse"></span><span class="dot-pulse"></span>' +
+          '<span class="dot-pulse"></span> ' + esc(t('chat_thinking')) + '</div></div>';
+      }
+      log.innerHTML = html;
+      scrollBottom();
+    }
+    function setBusy(v) {
+      busy = v;
+      input.disabled = v;
+      sendBtn.disabled = v;
+      sendBtn.textContent = v ? t('chat_waiting') : t('chat_send');
+      sendBtn.title = v ? t('chat_waiting') : t('chat_send');
+      if (!v) input.focus();
+    }
+
+    // ---- conversation list (right panel) ----
+    async function refreshConvList() {
+      const list = $('#chat-conv-list');
+      let convs = [];
+      try { convs = (await api('/chat/conversations')).conversations; } catch (e) { /* empty */ }
+      if (!convs.length) {
+        list.innerHTML = '<div class="chat-conv-empty">' + esc(t('chat_no_history')) + '</div>';
+        return;
+      }
+      list.innerHTML = convs.map(c =>
+        '<button class="chat-conv' + (c.id === currentCid ? ' active' : '') + '" data-cid="' + c.id + '">' +
+          '<div class="chat-conv-top">' +
+            '<span class="chat-conv-title">' + esc(c.title || t('chat_untitled')) + '</span>' +
+            '<span class="chat-conv-del" data-del="' + c.id + '" title="' + esc(t('delete')) + '">×</span>' +
+          '</div>' +
+          '<div class="chat-conv-meta">' + esc(fmtConvTime(c.updated_at)) +
+            ' · ' + esc(t('chat_msgs').replace('{n}', c.message_count)) + '</div>' +
+          '<div class="chat-conv-preview">' + esc(chatPreview(c.last_message, 25)) + '</div>' +
+        '</button>').join('');
+      list.querySelectorAll('.chat-conv').forEach(el => {
+        el.onclick = (e) => {
+          if (e.target.dataset.del) return;
+          openConversation(Number(el.dataset.cid));
+        };
+      });
+      list.querySelectorAll('.chat-conv-del').forEach(el => {
+        el.onclick = async (e) => {
+          e.stopPropagation();
+          const cid = Number(el.dataset.del);
+          confirmDialog(t('chat_delete_confirm'), async () => {
+            try {
+              await api('/chat/conversations/' + cid, { method: 'DELETE' });
+              if (cid === currentCid) newChat();
+              refreshConvList();
+              toast(t('deleted'), 'ok');
+            } catch (err) { toast(err.message, 'error'); }
+          });
+        };
+      });
+    }
+
+    async function openConversation(cid) {
+      if (busy) return;
+      try {
+        const conv = await api('/chat/conversations/' + cid);
+        currentCid = cid;
+        messages = conv.messages;
+        sub.textContent = conv.title || t('chat_untitled');
+        paint(messages, false);
+        refreshConvList();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+
+    function newChat() {
+      currentCid = null;
+      messages = [];
+      sub.textContent = t('chat_new_sub');
+      paint(messages, false);
+      refreshConvList();
+      input.focus();
+    }
+
+    $('#chat-new').onclick = () => { if (!busy) newChat(); };
+
+    await refreshConvList();
+    paint(messages, false);
+
+    $('#chat-form').onsubmit = async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      messages.push({ role: 'user', content: text });
+      setBusy(true);
+      paint(messages, true);
+      try {
+        const body = { message: text };
+        if (currentCid) body.conversation_id = currentCid;
+        const res = await api('/chat', { method: 'POST', body });
+        messages.push({ role: 'assistant', content: res.reply });
+        if (!currentCid && res.conversation_id) {
+          currentCid = res.conversation_id;
+          sub.textContent = chatPreview(text, 8);
+        }
+      } catch (err) {
+        messages.push({ role: 'assistant', content: '⚠ ' + err.message });
+      }
+      setBusy(false);
+      paint(messages, false);
+      refreshConvList();
+    };
+    $('#chat-input').focus();
+  }
+
+
   async function renderSettings(main) {
     main.innerHTML =
       '<div class="page-header"><div class="page-title">' + esc(t('settings')) + '</div></div>' +
@@ -1128,6 +1365,16 @@
           '<label class="chip' + (isFa() ? '' : ' on') + '" id="lang-en-chip">English</label>' +
           '<label class="chip' + (isFa() ? ' on' : '') + '" id="lang-fa-chip">فارسی</label>' +
         '</div></div></div>' +
+      '<div class="settings-section"><div class="card card-pad">' +
+        '<h3>' + esc(t('ai_settings')) + '</h3>' +
+        '<div class="form-grid" style="max-width:520px">' +
+          fieldHTML({ id: 'ai-url', label: t('ai_server_url'), type: 'text', full: true, placeholder: 'https://api.example.com/v1' }) +
+          fieldHTML({ id: 'ai-key', label: t('ai_api_key'), type: 'password', full: true }) +
+          fieldHTML({ id: 'ai-model', label: t('ai_model'), type: 'text', full: true, placeholder: 'gpt-4o-mini' }) +
+        '</div>' +
+        '<div class="muted" id="ai-key-status"></div>' +
+        '<button class="btn btn-primary btn-sm mt" id="ai-save">' + esc(t('save')) + '</button>' +
+      '</div></div>' +
       '<div class="settings-section"><div class="card card-pad">' +
         '<h3>' + esc(t('date_settings')) + '</h3>' +
         '<p class="muted">' + (isFa()
@@ -1171,6 +1418,29 @@
       await api('/settings', { method: 'PUT', body: { key: 'default_session_duration', value: $('#set-dur').value } });
       await api('/settings', { method: 'PUT', body: { key: 'default_payment_method', value: $('#set-paymethod').value } });
       toast(t('saved'), 'ok'); refreshAll();
+    };
+
+    // AI assistant configuration (server URL, API key, model)
+    try {
+      const cfg = await api('/ai-config');
+      $('#ai-url').value = cfg.server_url || '';
+      $('#ai-model').value = cfg.model || '';
+      $('#ai-key-status').textContent = cfg.has_api_key
+        ? t('ai_key_set') + ' ' + cfg.api_key_masked : '';
+    } catch (e) { /* config section stays empty */ }
+    $('#ai-save').onclick = async () => {
+      try {
+        const body = { server_url: $('#ai-url').value.trim(),
+                       model: $('#ai-model').value.trim() };
+        const key = $('#ai-key').value;
+        if (key) body.api_key = key;   // leave blank to keep the saved key
+        await api('/ai-config', { method: 'PUT', body });
+        $('#ai-key').value = '';
+        toast(t('saved'), 'ok');
+        const cfg = await api('/ai-config');
+        $('#ai-key-status').textContent = cfg.has_api_key
+          ? t('ai_key_set') + ' ' + cfg.api_key_masked : '';
+      } catch (e) { toast(e.message, 'error'); }
     };
     $('#tag-add').onclick = () => tagForm(null, refreshAll);
     $('#cf-add-patient').onclick = () => fieldForm('patient', null, refreshAll);
@@ -1313,6 +1583,7 @@
 
   (async function boot() {
     setLang(S.lang);
+    applyTheme();
     try {
       S.me = await api('/me');
       S.csrf = S.me.csrf_token;

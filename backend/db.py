@@ -37,6 +37,21 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS chat_conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -180,6 +195,17 @@ class Database:
         if 'payment_date' not in cols:
             self._conn.execute(
                 "ALTER TABLE sessions ADD COLUMN payment_date TEXT NOT NULL DEFAULT ''")
+        # Chat conversations: older databases predate the conversation table.
+        msg_cols = {r['name'] for r in self._conn.execute('PRAGMA table_info(chat_messages)')}
+        if msg_cols and 'conversation_id' not in msg_cols:
+            self._conn.execute(
+                'ALTER TABLE chat_messages ADD COLUMN conversation_id INTEGER')
+            # Fold any legacy messages into a single "history" conversation.
+            self._conn.execute(
+                "INSERT INTO chat_conversations (id, title) VALUES (1, 'Chat history')")
+            self._conn.execute(
+                'UPDATE chat_messages SET conversation_id = 1 '
+                'WHERE conversation_id IS NULL')
 
     @contextmanager
     def tx(self):
@@ -248,6 +274,87 @@ class Database:
     # ------------------------------------------------------------------
     # Tags
     # ------------------------------------------------------------------
+    # -- AI credentials (ai_cred file next to the database) --------------
+    @property
+    def ai_cred_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.path)),
+                            'ai_cred')
+
+    def load_ai_cred(self) -> dict:
+        """Read server_url / api_key / model from the ai_cred file."""
+        try:
+            with open(self.ai_cred_path, encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_ai_cred(self, server_url: str, api_key: str, model: str):
+        with open(self.ai_cred_path, 'w', encoding='utf-8') as f:
+            json.dump({'server_url': server_url, 'api_key': api_key,
+                       'model': model}, f, indent=2)
+        try:
+            os.chmod(self.ai_cred_path, 0o600)
+        except OSError:
+            pass
+
+    # -- AI chat ---------------------------------------------------------
+    def list_chat_messages(self, conversation_id=None, limit: int = 200):
+        if conversation_id is None:
+            rows = self.query(
+                'SELECT id, role, content, created_at FROM chat_messages '
+                'ORDER BY id DESC LIMIT ?', (limit,))
+            return list(reversed(rows))
+        rows = self.query(
+            'SELECT id, role, content, created_at FROM chat_messages '
+            'WHERE conversation_id = ? ORDER BY id LIMIT ?',
+            (conversation_id, limit))
+        return rows
+
+    def add_chat_message(self, role: str, content: str, conversation_id=None):
+        self.execute(
+            'INSERT INTO chat_messages (role, content, conversation_id) '
+            'VALUES (?, ?, ?)', (role, content, conversation_id))
+
+    def clear_chat_history(self):
+        self.execute('DELETE FROM chat_messages')
+        self.execute('DELETE FROM chat_conversations')
+
+    # -- Chat conversations ----------------------------------------------
+    def create_conversation(self, title: str = '') -> int:
+        return self.execute(
+            'INSERT INTO chat_conversations (title) VALUES (?)', (title,))
+
+    def list_conversations(self):
+        """Conversations newest-first, each with a short preview."""
+        return self.query(
+            'SELECT c.id, c.title, c.created_at, c.updated_at, '
+            '(SELECT COUNT(*) FROM chat_messages m '
+            '  WHERE m.conversation_id = c.id) AS message_count, '
+            '(SELECT m2.content FROM chat_messages m2 '
+            '  WHERE m2.conversation_id = c.id ORDER BY m2.id DESC LIMIT 1) '
+            '  AS last_message '
+            'FROM chat_conversations c ORDER BY c.updated_at DESC')
+
+    def get_conversation(self, cid):
+        return self.query_one(
+            'SELECT id, title, created_at, updated_at '
+            'FROM chat_conversations WHERE id = ?', (cid,))
+
+    def rename_conversation(self, cid, title):
+        self.execute('UPDATE chat_conversations SET title = ? WHERE id = ?',
+                     (title, cid))
+
+    def delete_conversation(self, cid):
+        self.execute('DELETE FROM chat_messages WHERE conversation_id = ?',
+                     (cid,))
+        self.execute('DELETE FROM chat_conversations WHERE id = ?', (cid,))
+
+    def touch_conversation(self, cid):
+        self.execute(
+            "UPDATE chat_conversations SET updated_at = datetime('now') "
+            'WHERE id = ?', (cid,))
+
     def list_tags(self):
         return self.query('SELECT * FROM tags ORDER BY name')
 

@@ -30,6 +30,15 @@ class LoginBody(BaseModel):
     password: str
 
 
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    conversation_id: Optional[int] = None
+
+
+class ChatRenameBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 class PatientBody(BaseModel):
     full_name: str
     phone: str = ''
@@ -270,6 +279,157 @@ def change_password(request: Request, body: PasswordBody):
 # ----------------------------------------------------------------------
 # Dashboard / calendar
 # ----------------------------------------------------------------------
+# ----------------------------------------------------------------------
+# AI chat (simple assistant; wire up a real model later)
+# ----------------------------------------------------------------------
+@app.get('/api/chat')
+def chat_history(request: Request, conversation_id: Optional[int] = None):
+    require_login(request)
+    return {'messages': db.list_chat_messages(conversation_id)}
+
+
+def chat_title_from(text: str) -> str:
+    """Build a conversation title from the first message: first line,
+    trimmed to a short preview."""
+    first = text.strip().splitlines()[0].strip() if text.strip() else ''
+    return (first[:60] + '…') if len(first) > 60 else first
+
+
+@app.post('/api/chat')
+def chat_send(request: Request, body: ChatBody):
+    require_login(request)
+    require_csrf(request)
+    msg = body.message.strip()
+    if not msg:
+        raise HTTPException(status_code=422, detail='Empty message')
+    cid = body.conversation_id
+    if cid is None:
+        # New conversation, titled from the first message.
+        cid = db.create_conversation(chat_title_from(msg))
+    elif not db.get_conversation(cid):
+        raise HTTPException(status_code=404, detail='Conversation not found')
+    db.add_chat_message('user', msg, cid)
+    # The just-added message is the last user turn — the model must see it.
+    history = db.list_chat_messages(cid, limit=21)
+    reply = ai_reply(msg, history)
+    db.add_chat_message('assistant', reply, cid)
+    db.touch_conversation(cid)
+    return {'reply': reply, 'conversation_id': cid}
+
+
+@app.get('/api/chat/conversations')
+def chat_conversations(request: Request):
+    require_login(request)
+    return {'conversations': db.list_conversations()}
+
+
+@app.get('/api/chat/conversations/{cid}')
+def chat_conversation(request: Request, cid: int):
+    require_login(request)
+    conv = db.get_conversation(cid)
+    if not conv:
+        raise HTTPException(status_code=404, detail='Conversation not found')
+    conv['messages'] = db.list_chat_messages(cid, limit=500)
+    return conv
+
+
+@app.patch('/api/chat/conversations/{cid}')
+def chat_conversation_rename(request: Request, cid: int, body: ChatRenameBody):
+    require_login(request)
+    require_csrf(request)
+    if not db.get_conversation(cid):
+        raise HTTPException(status_code=404, detail='Conversation not found')
+    db.rename_conversation(cid, body.title.strip())
+    return {'ok': True}
+
+
+@app.delete('/api/chat/conversations/{cid}')
+def chat_conversation_delete(request: Request, cid: int):
+    require_login(request)
+    require_csrf(request)
+    db.delete_conversation(cid)
+    return {'ok': True}
+
+
+AI_SYSTEM_PROMPT_FALLBACK = 'You are a helpful assistant. Answer the user.'
+
+
+def load_system_prompt() -> str:
+    """Read the system prompt from data/ai_prompt.txt on every request,
+    so the user can edit that file and changes apply immediately.
+    Falls back to a default prompt when the file is missing or empty."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(db.path)),
+                            'ai_prompt.txt')
+        with open(path, encoding='utf-8') as f:
+            text = f.read().strip()
+        return text or AI_SYSTEM_PROMPT_FALLBACK
+    except OSError:
+        return AI_SYSTEM_PROMPT_FALLBACK
+
+
+def ai_reply(message: str, history: Optional[List[dict]] = None) -> str:
+    """Send the conversation to the configured OpenAI-compatible server.
+
+    Credentials live in the ai_cred file next to the database and are
+    managed from the Settings page (server URL, API key, model name).
+    The system prompt lives in ai_prompt.txt next to the database.
+    """
+    cred = db.load_ai_cred()
+    if not (cred.get('server_url') and cred.get('api_key') and cred.get('model')):
+        return ('AI is not configured yet. Please set the server URL, API key '
+                'and model name in Settings → AI assistant.')
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=cred['server_url'], api_key=cred['api_key'])
+        messages = [{'role': 'system', 'content': load_system_prompt()}]
+        for m in (history or [])[-20:]:
+            if m.get('role') in ('user', 'assistant') and m.get('content'):
+                messages.append({'role': m['role'], 'content': m['content']})
+        resp = client.chat.completions.create(
+            model=cred['model'], messages=messages)
+        return resp.choices[0].message.content or ''
+    except ImportError:
+        return ('The openai package is not installed. '
+                'Run: pip install openai')
+    except Exception as e:
+        # Never leak the API key or internal details.
+        return 'AI request failed: ' + str(getattr(e, 'message', e))[:200]
+
+
+@app.get('/api/ai-config')
+def ai_config(request: Request):
+    require_login(request)
+    cred = db.load_ai_cred()
+    key = cred.get('api_key', '')
+    return {
+        'server_url': cred.get('server_url', ''),
+        'model': cred.get('model', ''),
+        'has_api_key': bool(key),
+        'api_key_masked': (key[:4] + '…' + key[-4:]) if len(key) > 8 else '',
+    }
+
+
+@app.put('/api/ai-config')
+def ai_config_save(request: Request, body: Dict[str, str]):
+    require_login(request)
+    require_csrf(request)
+    db.save_ai_cred(
+        server_url=(body.get('server_url') or '').strip(),
+        api_key=(body.get('api_key') or '').strip(),
+        model=(body.get('model') or '').strip(),
+    )
+    return {'ok': True}
+
+
+@app.delete('/api/chat')
+def chat_clear(request: Request):
+    require_login(request)
+    require_csrf(request)
+    db.clear_chat_history()
+    return {'ok': True}
+
+
 @app.get('/api/dashboard')
 def dashboard(request: Request):
     require_login(request)
@@ -606,6 +766,16 @@ def index():
 
 
 app.mount('/static', StaticFiles(directory=FRONTEND_DIR), name='static')
+
+
+@app.middleware('http')
+async def no_cache_static(request: Request, call_next):
+    """Never let the browser cache frontend files — they change often."""
+    response = await call_next(request)
+    if request.url.path.startswith('/static') or request.url.path == '/':
+        response.headers['Cache-Control'] = 'no-store, must-revalidate'
+        response.headers['Pragma'] = 'no-cache'
+    return response
 
 
 def create_app(db_path: str) -> FastAPI:
