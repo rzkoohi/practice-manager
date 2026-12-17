@@ -20,7 +20,7 @@
   const SESSION_STATUSES = ['scheduled','completed','cancelled','no_show','rescheduled'];
   const PAYMENT_METHODS = ['cash','card','transfer','other'];
   const PERSONAL_CATS = ['personal_meeting','doctor_appointment','holiday','administrative','other'];
-  const CAL_START_HOUR = 7, CAL_END_HOUR = 21, SLOT_H = 56;
+  const CAL_START_HOUR = 0, CAL_END_HOUR = 24, SLOT_H = 56;
 
   // ---------------------------------------------------------------- helpers
   const $ = (sel, el) => (el || document).querySelector(sel);
@@ -808,24 +808,37 @@
     $('#cal-today').onclick = () => { S.calWeekStart = weekStartOf(todayISO()); renderRoute(); };
 
     const grid = $('#cal-grid');
-    let html = '<div class="cal-head"></div>';
-    for (const d of days) {
+    // Fixed day-header row + scrollable 24-hour body.
+    let headHTML = '<div class="cal-head-corner"></div>';
+    for (let i = 0; i < 7; i++) {
+      const d = days[i];
       const wd = weekdayOf(d);
       const j = isFa() ? Jalali.formatJalaali(d, { faDigits: true }) : fmtDate(d);
       const dnum = isFa()
         ? Jalali.formatJalaali(d, { faDigits: true }).split('/').pop()
         : d.split('-')[2];
-      html += '<div class="cal-head' + (d === today ? ' today-col' : '') + '">' +
+      headHTML += '<div class="cal-head' + (d === today ? ' today-col' : '') + '">' +
         esc(t(DAY_KEYS[wd])) + '<span class="dnum">' + esc(dnum) + '</span>' +
         '<span style="font-size:.68rem;font-weight:400">' + esc(j) + '</span></div>';
     }
+    const headRow = document.createElement('div');
+    headRow.className = 'cal-head-row';
+    headRow.innerHTML = headHTML;
+    grid.innerHTML = '';
+    grid.appendChild(headRow);
+    const body = document.createElement('div');
+    body.className = 'cal-body';
+    let html = '';
     for (let h = CAL_START_HOUR; h < CAL_END_HOUR; h++) {
       html += '<div class="cal-time">' + esc(fmtTime(String(h).padStart(2, '0') + ':00')) + '</div>';
       for (const d of days) {
         html += '<div class="cal-cell' + (d === today ? ' today-col' : '') + '" data-date="' + d + '" data-hour="' + h + '"></div>';
       }
     }
-    grid.innerHTML = html;
+    body.innerHTML = html;
+    grid.appendChild(body);
+    // Scroll to a sensible opening hour (07:00) instead of midnight.
+    body.scrollTop = 7 * SLOT_H;
 
     // Place events
     function placeEvent(item, cls, text, onclick) {

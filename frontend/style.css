@@ -213,9 +213,20 @@
 .cal-nav { display: flex; align-items: center; gap: .6rem; }
 .cal-label { font-weight: 700; font-size: 1rem; min-width: 200px; text-align: center; }
 .cal-grid {
-  display: grid; border: 1px solid var(--border); border-radius: var(--radius);
+  border: 1px solid var(--border); border-radius: var(--radius);
   overflow: hidden; background: var(--surface); box-shadow: var(--shadow);
-  grid-template-columns: 58px repeat(7, 1fr);
+  display: flex; flex-direction: column;
+  max-height: calc(100vh - 15rem);
+}
+/* Day-header row, fixed above the scrollable 24-hour body */
+.cal-head-row {
+  display: grid; grid-template-columns: 58px repeat(7, 1fr);
+  border-bottom: 1px solid var(--border); background: var(--surface-2);
+  flex-shrink: 0;
+}
+.cal-body {
+  display: grid; grid-template-columns: 58px repeat(7, 1fr);
+  overflow-y: auto; flex: 1;
 }
 .cal-head { background: var(--surface-2); border-bottom: 1px solid var(--border); padding: .6rem .3rem; text-align: center; font-size: .8rem; font-weight: 600; color: var(--text-2); }
 .cal-head.today-col { color: var(--accent-dark); background: var(--accent-soft); }
