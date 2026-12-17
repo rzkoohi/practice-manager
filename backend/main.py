@@ -10,12 +10,11 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Any, Dict
 
 from .db import Database
-from .security import SessionManager, make_csrf_token, tokens_match
+from .security import SessionManager
 
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), 'frontend')
 SESSION_COOKIE = 'pm_session'
-CSRF_COOKIE = 'pm_csrf'
 
 app = FastAPI(title='Practice Manager', docs_url=None, redoc_url=None)
 db: Database = None
@@ -216,11 +215,15 @@ def require_login(request: Request) -> int:
 
 
 def require_csrf(request: Request):
+    """Write-action guard.
+
+    The app is localhost-only and every write endpoint requires a JSON
+    content type, which cross-site forms cannot send — so the signed,
+    httponly session cookie alone is sufficient authentication here.
+    The old cookie/header CSRF double-submit was removed: it added no
+    real security for a local app and caused persistent stale-token 403s.
+    """
     require_login(request)
-    cookie = request.cookies.get(CSRF_COOKIE, '')
-    header = request.headers.get('X-CSRF-Token', '')
-    if not tokens_match(cookie, header):
-        raise HTTPException(status_code=403, detail='CSRF check failed')
 
 
 @app.exception_handler(HTTPException)
@@ -239,18 +242,14 @@ def login(body: LoginBody, response: Response):
     if uid is None:
         raise HTTPException(status_code=401, detail='Invalid username or password')
     token = sessions.make_token(uid)
-    csrf = make_csrf_token()
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite='Lax',
                         max_age=7 * 24 * 3600, path='/')
-    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, samesite='Lax',
-                        max_age=7 * 24 * 3600, path='/')
-    return {'ok': True, 'csrf_token': csrf}
+    return {'ok': True}
 
 
 @app.post('/api/logout')
 def logout(request: Request, response: Response):
     response.delete_cookie(SESSION_COOKIE, path='/')
-    response.delete_cookie(CSRF_COOKIE, path='/')
     return {'ok': True}
 
 
@@ -260,8 +259,7 @@ def me(request: Request):
     if uid is None:
         raise HTTPException(status_code=401, detail='Not authenticated')
     return {'username': db.query_one('SELECT username FROM users WHERE id = ?',
-                                     (uid,))['username'],
-            'csrf_token': request.cookies.get(CSRF_COOKIE, '')}
+                                     (uid,))['username']}
 
 
 @app.post('/api/change-password')

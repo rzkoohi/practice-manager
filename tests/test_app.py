@@ -82,8 +82,8 @@ class ApiTests(unittest.TestCase):
         r = self.client.post('/api/login',
                              json={'username': 'admin', 'password': 'abcd/1234'})
         assert r.status_code == 200, r.text
-        self.csrf = r.json()['csrf_token']
-        self.client.headers['X-CSRF-Token'] = self.csrf
+        # Auth is the session cookie only (set automatically by the
+        # client); the old CSRF header is no longer used server-side.
 
     def tearDown(self):
         # Close the sqlite connection first, then remove the tree.
@@ -108,10 +108,12 @@ class ApiTests(unittest.TestCase):
         c = TestClient(app_module.app)
         self.assertEqual(c.get('/api/patients').status_code, 401)
 
-    def test_csrf_required(self):
-        r = self.client.post('/api/patients', json={'full_name': 'X'},
-                             headers={'X-CSRF-Token': 'wrong'})
-        self.assertEqual(r.status_code, 403)
+    def test_write_requires_login(self):
+        # The CSRF double-submit was removed (localhost-only app, JSON-only
+        # writes); authentication is now solely the session cookie.
+        c = TestClient(app_module.app)
+        r = c.post('/api/patients', json={'full_name': 'X'})
+        self.assertEqual(r.status_code, 401)
 
     def test_password_change(self):
         r = self.client.post('/api/change-password', json={

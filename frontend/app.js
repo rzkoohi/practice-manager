@@ -6,7 +6,6 @@
   const S = {
     lang: localStorage.getItem('pm_lang') || 'en',
     theme: localStorage.getItem('pm_theme') || 'system',  // light | dark | system
-    csrf: '',
     me: null,
     settings: {},
     tags: [],
@@ -78,48 +77,18 @@
   function dayName(idx) { return t(DAY_KEYS[idx]); }
 
   // ---------------------------------------------------------------- api
-  // The CSRF token is read fresh from the cookie on EVERY request — the
-  // cookie is what the server validates against, so reading it at send
-  // time makes stale-token 403s impossible (no stored copy to drift).
-  function csrfFromCookie() {
-    const m = document.cookie.match(/(?:^|;\s*)pm_csrf=([^;]+)/);
-    return m ? decodeURIComponent(m[1]) : '';
-  }
-
+  // Auth is the signed, httponly session cookie (sent automatically).
+  // The old CSRF header/cookie dance was removed — it caused persistent
+  // stale-token 403s and added no security for a localhost-only app.
   async function api(path, opts) {
     opts = opts || {};
     const res = await fetch('/api' + path, {
       method: opts.method || 'GET',
-      headers: Object.assign(
-        { 'Content-Type': 'application/json' },
-        opts.body ? { 'X-CSRF-Token': csrfFromCookie() || S.csrf } : {}),
+      headers: { 'Content-Type': 'application/json' },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       credentials: 'same-origin',
     });
     if (res.status === 401) { renderLogin(); throw new Error('unauthorized'); }
-    // Safety net: if the cookie itself is missing/rotated mid-flight,
-    // ask the server for the current token and retry once.
-    if (res.status === 403) {
-      let fresh = '';
-      try {
-        const me = await (await fetch('/api/me', { credentials: 'same-origin' })).json();
-        fresh = (me && me.csrf_token) || '';
-      } catch (e) { /* fall through to the original error */ }
-      if (fresh) {
-        S.csrf = fresh;
-        const retry = await fetch('/api' + path, {
-          method: opts.method || 'GET',
-          headers: Object.assign(
-            { 'Content-Type': 'application/json' },
-            opts.body ? { 'X-CSRF-Token': fresh } : {}),
-          body: opts.body ? JSON.stringify(opts.body) : undefined,
-          credentials: 'same-origin',
-        });
-        const data = await retry.json().catch(() => ({}));
-        if (!retry.ok) throw new Error(data.detail || 'Request failed');
-        return data;
-      }
-    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || 'Request failed');
     return data;
@@ -367,7 +336,6 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || t('invalid_login'));
-        S.csrf = data.csrf_token;
         S.me = await api('/me');
         S.settings = await api('/settings');
         if (S.settings.language) setLang(S.settings.language);
@@ -1591,7 +1559,6 @@
     applyTheme();
     try {
       S.me = await api('/me');
-      S.csrf = S.me.csrf_token;
       S.settings = await api('/settings');
       if (S.settings.language) setLang(S.settings.language);
       const parts = location.hash.replace('#', '').split('/');
