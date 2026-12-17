@@ -29,95 +29,6 @@
   --font: 'Segoe UI', 'Vazirmatn', Tahoma, 'Inter', system-ui, sans-serif;
 }
 
-/* ============ Dark theme ============ */
-html[data-theme="dark"] {
-  --bg: #1c1b19;
-  --surface: #262421;
-  --surface-2: #2e2b27;
-  --border: #3d3931;
-  --text: #ece8e1;
-  --text-2: #a8a296;
-  --text-3: #7a7468;
-  --accent: #7fa38d;
-  --accent-soft: #2f3a33;
-  --accent-dark: #9dbfa9;
-  --appt: #7fa38d;
-  --appt-soft: #2f3a33;
-  --sess: #7c9cc9;
-  --sess-soft: #2b3442;
-  --pers: #c99a76;
-  --pers-soft: #3d332a;
-  --danger: #d08a82;
-  --danger-soft: #42302d;
-  --warn: #cfae6a;
-  --warn-soft: #3d3627;
-  --ok: #8ab894;
-  --ok-soft: #2c382e;
-  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 14px rgba(0,0,0,.35);
-  --shadow-lg: 0 4px 12px rgba(0,0,0,.4), 0 16px 40px rgba(0,0,0,.5);
-}
-/* On dark surfaces, white-on-accent text becomes dark for contrast */
-html[data-theme="dark"] .btn-primary,
-html[data-theme="dark"] .chat-msg.user .chat-bubble,
-html[data-theme="dark"] .btn-danger:hover,
-html[data-theme="dark"] .summary-card.accent .num,
-html[data-theme="dark"] .summary-card.accent .lbl,
-html[data-theme="dark"] .toast.ok { color: #1c1b19; }
-html[data-theme="dark"] .modal-overlay { background: rgba(0,0,0,.55); }
-html[data-theme="dark"] input:focus, html[data-theme="dark"] select:focus,
-html[data-theme="dark"] textarea:focus { box-shadow: 0 0 0 3px rgba(127,163,141,.22); }
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html { font-size: 15px; }
-body {
-  font-family: var(--font);
-  background: var(--bg);
-  color: var(--text);
-  line-height: 1.55;
-  -webkit-font-smoothing: antialiased;
-}
-html[dir="rtl"] body { font-family: 'Vazirmatn', 'Segoe UI', Tahoma, sans-serif; }
-button { font-family: inherit; cursor: pointer; }
-a { color: var(--accent-dark); text-decoration: none; }
-input, select, textarea {
-  font-family: inherit; font-size: .95rem; color: var(--text);
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: .55rem .75rem; width: 100%;
-  transition: border-color .15s, box-shadow .15s;
-}
-input:focus, select:focus, textarea:focus {
-  outline: none; border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(95,125,107,.14);
-}
-textarea { resize: vertical; }
-label { font-size: .82rem; font-weight: 600; color: var(--text-2); display: block; margin-bottom: .3rem; }
-
-#app { display: flex; min-height: 100vh; }
-.sidebar {
-  width: 232px; flex-shrink: 0; background: var(--surface);
-  border-inline-end: 1px solid var(--border);
-  padding: 1.4rem 1rem; display: flex; flex-direction: column; gap: .25rem;
-  position: sticky; top: 0; height: 100vh;
-}
-.logo {
-  font-size: 1.05rem; font-weight: 700; letter-spacing: -.01em;
-  padding: 0 .6rem 1.2rem; display: flex; align-items: center; gap: .55rem;
-}
-.logo .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
-.nav-item {
-  display: flex; align-items: center; gap: .65rem; padding: .6rem .75rem;
-  border-radius: var(--radius-sm); color: var(--text-2); font-weight: 500;
-  font-size: .93rem; border: none; background: none; width: 100%; text-align: start;
-  transition: background .12s, color .12s;
-}
-.nav-item:hover { background: var(--surface-2); color: var(--text); }
-.nav-item.active { background: var(--accent-soft); color: var(--accent-dark); font-weight: 600; }
-.nav-item svg {
-  width: 15px; height: 15px; flex-shrink: 0; opacity: .75;
-}
-.nav-item.active svg { opacity: 1; }
-.sidebar-footer { margin-top: auto; display: flex; flex-direction: column; gap: .25rem; }
-.main { flex: 1; padding: 1.8rem 2.2rem 3rem; max-width: 1280px; }
-
 /* AI chat page */
 .chat-layout { display: flex; gap: 1rem; align-items: flex-start; }
 .chat-layout .chat-wrap { flex: 1; min-width: 0; }
@@ -205,8 +116,8 @@ label { font-size: .82rem; font-weight: 600; color: var(--text-2); display: bloc
 .btn-danger:hover { background: var(--danger); color: #fff; }
 .btn-sm { padding: .35rem .7rem; font-size: .82rem; }
 
-/* Disabled buttons: keep the theme colors, just fade — never the
-   browser's default washed-out gray (which looks broken, esp. in dark). */
+/* Disabled buttons: keep their colors, just fade — never the
+   browser's default washed-out gray. */
 .btn:disabled, .btn[disabled] {
   opacity: .55; cursor: not-allowed;
   filter: saturate(.7);
@@ -214,7 +125,6 @@ label { font-size: .82rem; font-weight: 600; color: var(--text-2); display: bloc
 .btn-primary:disabled { background: var(--accent); color: #fff; }
 .btn-ghost:disabled { background: var(--surface); color: var(--text-2); }
 .btn-danger:disabled { background: var(--danger-soft); color: var(--danger); }
-html[data-theme="dark"] .btn-primary:disabled { color: #1c1b19; }
 
 /* Chat send button: fixed width so the label never makes it jump. */
 #chat-send { min-width: 108px; justify-content: center; }

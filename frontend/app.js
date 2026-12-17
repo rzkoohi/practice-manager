@@ -5,7 +5,6 @@
   // ---------------------------------------------------------------- state
   const S = {
     lang: localStorage.getItem('pm_lang') || 'en',
-    theme: localStorage.getItem('pm_theme') || 'system',  // light | dark | system
     me: null,
     settings: {},
     tags: [],
@@ -46,6 +45,11 @@
     }
     if (opts.long) return t('months')[m - 1] + ' ' + d + ', ' + y;
     return iso.split('-').reverse().join('/');
+  }
+  // Display a time (HH:MM) with Persian digits when the language is فارسی.
+  function fmtTime(hhmm) {
+    if (!hhmm) return '';
+    return isFa() ? Jalali.faDigits(String(hhmm)) : String(hhmm);
   }
   function fmtMoney(n) {
     n = Number(n || 0);
@@ -217,32 +221,6 @@
     document.documentElement.lang = lang;
   }
 
-  // ---------------------------------------------------------------- theme
-  const THEME_ORDER = ['light', 'dark', 'system'];
-  const _darkQuery = window.matchMedia
-    ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  function applyTheme() {
-    const dark = S.theme === 'dark' ||
-      (S.theme === 'system' && _darkQuery && _darkQuery.matches);
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-  }
-  function cycleTheme() {
-    const i = THEME_ORDER.indexOf(S.theme);
-    S.theme = THEME_ORDER[(i + 1) % THEME_ORDER.length];
-    localStorage.setItem('pm_theme', S.theme);
-    applyTheme();
-    const btn = $('#theme-toggle');
-    if (btn) btn.textContent = themeIcon() + ' ' + t('theme_' + S.theme);
-  }
-  function themeIcon() {
-    return S.theme === 'dark' ? '🌙' : S.theme === 'light' ? '☀️' : '🖥️';
-  }
-  if (_darkQuery && _darkQuery.addEventListener) {
-    // Follow OS theme changes live while in "system" mode.
-    _darkQuery.addEventListener('change', () => {
-      if (S.theme === 'system') { applyTheme(); refreshAll(); }
-    });
-  }
 
   function renderShell() {
     const nav = [
@@ -261,7 +239,6 @@
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>' +
           esc(label) + '</button>').join('') +
         '<div class="sidebar-footer">' +
-          '<button class="nav-item" id="theme-toggle">' + themeIcon() + ' ' + esc(t('theme_' + S.theme)) + '</button>' +
           '<button class="nav-item" id="lang-toggle">' + (isFa() ? 'English' : 'فارسی') + '</button>' +
           '<button class="nav-item" id="logout-btn">' + esc(t('logout')) + '</button>' +
         '</div>' +
@@ -269,7 +246,6 @@
       '<main class="main" id="main"></main>';
     document.querySelectorAll('.nav-item[data-page]').forEach(b =>
       b.onclick = () => navigate(b.dataset.page));
-    $('#theme-toggle').onclick = cycleTheme;
     $('#lang-toggle').onclick = () => { setLang(isFa() ? 'en' : 'fa'); refreshAll(); };
     $('#logout-btn').onclick = async () => { await api('/logout', { method: 'POST' }); renderLogin(); };
   }
@@ -386,7 +362,7 @@
     else {
       items.sort((a, b) => a.time.localeCompare(b.time));
       todayEl.innerHTML = items.map(i =>
-        '<div class="today-item" data-pid="' + i.pid + '"><span class="time">' + esc(i.time) +
+        '<div class="today-item" data-pid="' + i.pid + '"><span class="time">' + esc(fmtTime(i.time)) +
         '</span><span class="who">' + esc(i.who) + '</span><span class="what">' + i.what + '</span></div>').join('');
       todayEl.querySelectorAll('.today-item').forEach(el =>
         el.onclick = () => navigate('patient', el.dataset.pid));
@@ -406,7 +382,7 @@
         '<span class="tag" style="background:' + esc(tg.color) + '">' + esc(tg.name) + '</span>').join('') + '</div>' : '') +
       '<div class="meta">' +
         '<div class="row"><span class="k">' + esc(t('last_session')) + '</span><span>' + (p.last_session_date ? esc(fmtDate(p.last_session_date)) : '—') + '</span></div>' +
-        '<div class="row"><span class="k">' + esc(t('next_visit')) + '</span><span>' + (p.next_appointment ? esc(fmtDate(p.next_appointment.date)) + ' ' + esc(p.next_appointment.time) : '—') + '</span></div>' +
+        '<div class="row"><span class="k">' + esc(t('next_visit')) + '</span><span>' + (p.next_appointment ? esc(fmtDate(p.next_appointment.date)) + ' ' + esc(fmtTime(p.next_appointment.time)) : '—') + '</span></div>' +
         '<div class="row"><span class="k">' + esc(t('price')) + '</span><span class="money">' + esc(fmtMoney(p.session_price)) + '</span></div>' +
       '</div></div>';
   }
@@ -538,7 +514,7 @@
           '<div class="card card-pad"><div class="section-title" style="margin-top:0">' + esc(t('patient_profile')) + '</div>' +
             '<div class="info-row"><span class="k">' + esc(t('phone')) + '</span><span class="v">' + esc(p.phone || '—') + '</span></div>' +
             '<div class="info-row"><span class="k">' + esc(t('birth_date')) + '</span><span class="v">' + (p.birth_date ? esc(fmtDate(p.birth_date)) : '—') + '</span></div>' +
-            '<div class="info-row"><span class="k">' + esc(t('weekly_day')) + '</span><span class="v">' + (p.weekly_day != null ? esc(dayName(p.weekly_day)) + ' ' + esc(p.weekly_time) : '—') + '</span></div>' +
+            '<div class="info-row"><span class="k">' + esc(t('weekly_day')) + '</span><span class="v">' + (p.weekly_day != null ? esc(dayName(p.weekly_day)) + ' ' + esc(fmtTime(p.weekly_time)) : '—') + '</span></div>' +
             '<div class="info-row"><span class="k">' + esc(t('session_duration')) + '</span><span class="v">' + esc(p.session_duration) + '</span></div>' +
             '<div class="info-row"><span class="k">' + esc(t('session_price')) + '</span><span class="v money">' + esc(fmtMoney(p.session_price)) + '</span></div>' +
             '<div class="info-row"><span class="k">' + esc(t('registration_date')) + '</span><span class="v">' + esc(fmtDate(p.registration_date)) + '</span></div>' +
@@ -552,7 +528,7 @@
           '<div id="pp-sessions">' +
             (p.sessions.length ? p.sessions.map(s =>
               '<div class="session-item" data-sid="' + s.id + '">' +
-                '<div class="top"><span class="date">' + esc(fmtDate(s.session_date)) + ' ' + esc(s.start_time) + '</span>' +
+                '<div class="top"><span class="date">' + esc(fmtDate(s.session_date)) + ' ' + esc(fmtTime(s.start_time)) + '</span>' +
                 '<span class="badge badge-' + s.status + '">' + esc(t(s.status)) + '</span>' +
                 (s.is_paid
                   ? '<span class="badge badge-paid">' + esc(t('paid')) + '</span>'
@@ -689,7 +665,7 @@
     main.innerHTML =
       '<div class="page-header">' +
         '<div><div class="page-title">' + esc(s.patient_name) + '</div>' +
-        '<div class="page-sub">' + esc(fmtDate(s.session_date, { long: true })) + ' · ' + esc(s.start_time) +
+        '<div class="page-sub">' + esc(fmtDate(s.session_date, { long: true })) + ' · ' + esc(fmtTime(s.start_time)) +
         ' · <span class="badge badge-' + s.status + '">' + esc(t(s.status)) + '</span></div></div>' +
         '<div class="header-actions">' +
           '<button class="btn btn-ghost" id="sd-back">' + esc(t('close')) + '</button>' +
@@ -844,7 +820,7 @@
         '<span style="font-size:.68rem;font-weight:400">' + esc(j) + '</span></div>';
     }
     for (let h = CAL_START_HOUR; h < CAL_END_HOUR; h++) {
-      html += '<div class="cal-time">' + String(h).padStart(2, '0') + ':00</div>';
+      html += '<div class="cal-time">' + esc(fmtTime(String(h).padStart(2, '0') + ':00')) + '</div>';
       for (const d of days) {
         html += '<div class="cal-cell' + (d === today ? ' today-col' : '') + '" data-date="' + d + '" data-hour="' + h + '"></div>';
       }
@@ -862,7 +838,7 @@
       el.className = 'cal-event ' + cls;
       el.style.top = Math.max(0, top) + 'px';
       el.style.height = Math.max(22, ((item.duration || 50) / 60) * SLOT_H - 3) + 'px';
-      el.innerHTML = '<div>' + esc(item.start_time) + '</div><div>' + esc(text) + '</div>';
+      el.innerHTML = '<div>' + esc(fmtTime(item.start_time)) + '</div><div>' + esc(text) + '</div>';
       el.onclick = (e) => { e.stopPropagation(); onclick(); };
       cell.appendChild(el);
     }
@@ -888,7 +864,7 @@
         '<button class="btn btn-ghost full" id="sm-session" style="justify-content:center">' + esc(t('new_session')) + '</button>' +
         '<button class="btn btn-ghost full" id="sm-personal" style="justify-content:center">' + esc(t('new_personal_event')) + '</button>' +
       '</div>';
-    const ov = openModal(fmtDate(dateISO) + ' ' + String(hour).padStart(2, '0') + ':00', body);
+    const ov = openModal(fmtDate(dateISO) + ' ' + fmtTime(String(hour).padStart(2, '0') + ':00'), body);
     $('#sm-appt', ov).onclick = () => { ov.remove(); appointmentForm(null, { date: dateISO, time: minToTime(hour * 60) }, () => renderRoute()); };
     $('#sm-session', ov).onclick = () => { ov.remove(); sessionForm(null, { session_date: dateISO, start_time: minToTime(hour * 60) }, () => renderRoute()); };
     $('#sm-personal', ov).onclick = () => { ov.remove(); personalEventForm(null, { date: dateISO, time: minToTime(hour * 60) }, () => renderRoute()); };
@@ -897,7 +873,7 @@
   function appointmentMenu(occ) {
     const body =
       '<div class="info-row"><span class="k">' + esc(t('full_name')) + '</span><span class="v">' + esc(occ.patient_name) + '</span></div>' +
-      '<div class="info-row"><span class="k">' + esc(t('session_date')) + '</span><span class="v">' + esc(fmtDate(occ.date)) + ' ' + esc(occ.start_time) + '</span></div>' +
+      '<div class="info-row"><span class="k">' + esc(t('session_date')) + '</span><span class="v">' + esc(fmtDate(occ.date)) + ' ' + esc(fmtTime(occ.start_time)) + '</span></div>' +
       '<div class="divider"></div>' +
       '<div class="form-grid">' +
         '<button class="btn btn-ghost full" id="am-session" style="justify-content:center">' + esc(t('new_session')) + '</button>' +
@@ -1095,7 +1071,7 @@
         list.map(s =>
           '<tr class="clickable" data-sid="' + s.id + '">' +
             '<td><b>' + esc(s.patient_name) + '</b></td>' +
-            '<td>' + esc(fmtDate(s.session_date)) + ' ' + esc(s.start_time) + '</td>' +
+            '<td>' + esc(fmtDate(s.session_date)) + ' ' + esc(fmtTime(s.start_time)) + '</td>' +
             '<td class="money">' + esc(fmtMoney(s.amount_charged)) + '</td>' +
             '<td>' + (s.payment_method ? esc(t(s.payment_method)) : '—') + '</td>' +
             '<td>' + (s.payment_date ? esc(fmtDate(s.payment_date)) : '—') + '</td>' +
@@ -1556,7 +1532,6 @@
 
   (async function boot() {
     setLang(S.lang);
-    applyTheme();
     try {
       S.me = await api('/me');
       S.settings = await api('/settings');
