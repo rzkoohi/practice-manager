@@ -11,7 +11,6 @@ data/
 *.db-shm
 .secret_key
 ai_cred
-ai_prompt.txt
 
 # Editor / OS noise
 .vscode/
