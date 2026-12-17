@@ -78,10 +78,13 @@
   function dayName(idx) { return t(DAY_KEYS[idx]); }
 
   // ---------------------------------------------------------------- api
-  // Per-path retry bookkeeping: each endpoint may auto-recover from a
-  // stale CSRF token at most twice, so a genuinely broken state can
-  // never loop forever.
-  const _csrfRetries = {};
+  // The CSRF token is read fresh from the cookie on EVERY request — the
+  // cookie is what the server validates against, so reading it at send
+  // time makes stale-token 403s impossible (no stored copy to drift).
+  function csrfFromCookie() {
+    const m = document.cookie.match(/(?:^|;\s*)pm_csrf=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
 
   async function api(path, opts) {
     opts = opts || {};
@@ -89,30 +92,32 @@
       method: opts.method || 'GET',
       headers: Object.assign(
         { 'Content-Type': 'application/json' },
-        opts.body ? { 'X-CSRF-Token': S.csrf } : {}),
+        opts.body ? { 'X-CSRF-Token': csrfFromCookie() || S.csrf } : {}),
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       credentials: 'same-origin',
     });
     if (res.status === 401) { renderLogin(); throw new Error('unauthorized'); }
-    // CSRF token can go stale (e.g. a second tab re-logged in and the
-    // cookie rotated, or a duplicate cookie makes the browser send the
-    // wrong one). Refresh it and retry — for ANY method, since even
-    // bodyless requests (DELETE) are CSRF-protected server-side.
-    if (res.status === 403 && (_csrfRetries[path] || 0) < 2) {
+    // Safety net: if the cookie itself is missing/rotated mid-flight,
+    // ask the server for the current token and retry once.
+    if (res.status === 403) {
       let fresh = '';
       try {
         const me = await (await fetch('/api/me', { credentials: 'same-origin' })).json();
         fresh = (me && me.csrf_token) || '';
       } catch (e) { /* fall through to the original error */ }
-      if (!fresh) {
-        // Fallback: read the token straight from the cookie.
-        const m = document.cookie.match(/(?:^|;\s*)pm_csrf=([^;]+)/);
-        fresh = m ? decodeURIComponent(m[1]) : '';
-      }
       if (fresh) {
         S.csrf = fresh;
-        _csrfRetries[path] = (_csrfRetries[path] || 0) + 1;
-        return api(path, opts);
+        const retry = await fetch('/api' + path, {
+          method: opts.method || 'GET',
+          headers: Object.assign(
+            { 'Content-Type': 'application/json' },
+            opts.body ? { 'X-CSRF-Token': fresh } : {}),
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+          credentials: 'same-origin',
+        });
+        const data = await retry.json().catch(() => ({}));
+        if (!retry.ok) throw new Error(data.detail || 'Request failed');
+        return data;
       }
     }
     const data = await res.json().catch(() => ({}));
