@@ -355,17 +355,23 @@ AI_SYSTEM_PROMPT_FALLBACK = 'You are a helpful assistant. Answer the user.'
 
 
 def load_system_prompt() -> str:
-    """Read the system prompt from data/ai_prompt.txt on every request,
-    so the user can edit that file and changes apply immediately.
-    Falls back to a default prompt when the file is missing or empty."""
-    try:
-        path = os.path.join(os.path.dirname(os.path.abspath(db.path)),
-                            'ai_prompt.txt')
-        with open(path, encoding='utf-8') as f:
-            text = f.read().strip()
-        return text or AI_SYSTEM_PROMPT_FALLBACK
-    except OSError:
-        return AI_SYSTEM_PROMPT_FALLBACK
+    """Read the system prompt from ai_prompt.txt on every request, so the
+    user can edit that file and changes apply immediately. Looks in
+    data/ first (local override), then the project root (shipped default).
+    Falls back to a built-in prompt when neither exists."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(base)
+    for path in (os.path.join(os.path.dirname(os.path.abspath(db.path)),
+                              'ai_prompt.txt'),
+                 os.path.join(project_root, 'ai_prompt.txt')):
+        try:
+            with open(path, encoding='utf-8') as f:
+                text = f.read().strip()
+            if text:
+                return text
+        except OSError:
+            continue
+    return AI_SYSTEM_PROMPT_FALLBACK
 
 
 def ai_reply(message: str, history: Optional[List[dict]] = None) -> str:
