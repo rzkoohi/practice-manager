@@ -94,7 +94,16 @@
     });
     if (res.status === 401) { renderLogin(); throw new Error('unauthorized'); }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || 'Request failed');
+    if (!res.ok) {
+      // detail is normally a string; never show '[object Object]'.
+      let msg = data.detail;
+      if (msg && typeof msg === 'object') {
+        msg = Array.isArray(msg)
+          ? msg.map(e => e.msg || e.detail || String(e)).join('; ')
+          : (msg.msg || msg.detail || JSON.stringify(msg));
+      }
+      throw new Error(msg || 'Request failed');
+    }
     return data;
   }
 

@@ -4,6 +4,7 @@ import secrets
 from datetime import date
 
 from fastapi import FastAPI, Request, Response, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -30,7 +31,7 @@ class LoginBody(BaseModel):
 
 
 class ChatBody(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(min_length=1)
     conversation_id: Optional[int] = None
 
 
@@ -233,6 +234,24 @@ async def http_exc_handler(request: Request, exc: HTTPException):
                         content={'detail': exc.detail})
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_exc_handler(request: Request, exc: RequestValidationError):
+    """Return validation errors as a plain string, never the raw
+    Pydantic error objects (which the frontend would show as
+    '[object Object]')."""
+    msgs = []
+    for err in exc.errors():
+        field = '.'.join(str(x) for x in err.get('loc', ())[1:]) or 'input'
+        if err.get('type') == 'string_too_long':
+            msgs.append(f'{field} is too long')
+        elif err.get('type') == 'missing':
+            msgs.append(f'{field} is required')
+        else:
+            msgs.append(f'{field}: {err.get("msg", "invalid")}')
+    return JSONResponse(status_code=422,
+                        content={'detail': '; '.join(msgs) or 'Invalid input'})
+
+
 # ----------------------------------------------------------------------
 # Auth endpoints
 # ----------------------------------------------------------------------
@@ -308,8 +327,13 @@ def chat_send(request: Request, body: ChatBody):
         raise HTTPException(status_code=404, detail='Conversation not found')
     db.add_chat_message('user', msg, cid)
     # The just-added message is the last user turn — the model must see it.
-    history = db.list_chat_messages(cid, limit=21)
-    reply = ai_reply(msg, history)
+    history = db.list_chat_messages(cid, limit=200)
+    try:
+        reply = ai_reply(msg, history)
+    except AIError as e:
+        # Inference server failed: show the error in the chat box
+        # (as HTTP 502) and never save it as a fake assistant reply.
+        raise HTTPException(status_code=502, detail=str(e))
     db.add_chat_message('assistant', reply, cid)
     db.touch_conversation(cid)
     return {'reply': reply, 'conversation_id': cid}
@@ -372,33 +396,53 @@ def load_system_prompt() -> str:
     return AI_SYSTEM_PROMPT_FALLBACK
 
 
+class AIError(Exception):
+    """Raised when the AI/inference server fails. Callers must show the
+    message to the user, never save it as an assistant reply."""
+
+
 def ai_reply(message: str, history: Optional[List[dict]] = None) -> str:
     """Send the conversation to the configured OpenAI-compatible server.
 
     Credentials live in the ai_cred file next to the database and are
     managed from the Settings page (server URL, API key, model name).
     The system prompt lives in ai_prompt.txt next to the database.
+    Raises AIError on any failure.
     """
     cred = db.load_ai_cred()
     if not (cred.get('server_url') and cred.get('api_key') and cred.get('model')):
-        return ('AI is not configured yet. Please set the server URL, API key '
-                'and model name in Settings → AI assistant.')
+        raise AIError('AI is not configured yet. Please set the server URL, '
+                      'API key and model name in Settings → AI assistant.')
     try:
         from openai import OpenAI
         client = OpenAI(base_url=cred['server_url'], api_key=cred['api_key'])
         messages = [{'role': 'system', 'content': load_system_prompt()}]
-        for m in (history or [])[-20:]:
+        for m in (history or [])[-100:]:
             if m.get('role') in ('user', 'assistant') and m.get('content'):
                 messages.append({'role': m['role'], 'content': m['content']})
+        # Allow the maximum the model can take (context = 1,048,576 tokens;
+        # ~2 chars/token for Persian -> ~2M chars is safely inside).
+        # Never silently trim: if a message exceeds the max, say so clearly.
+        MAX_CHARS = 2_000_000
+        total = sum(len(m['content']) for m in messages)
+        if total > MAX_CHARS:
+            raise AIError('متن خیلی بلند است (بیش از حدود ۲ میلیون نویسه). '
+                          'لطفاً متن را به بخش‌های کوچک‌تر تقسیم کنید.')
         resp = client.chat.completions.create(
-            model=cred['model'], messages=messages)
-        return resp.choices[0].message.content or ''
+            model=cred['model'], messages=messages,
+            timeout=900)
+        content = resp.choices[0].message.content
+        if not content:
+            raise AIError('The model returned an empty response.')
+        return content
     except ImportError:
-        return ('The openai package is not installed. '
-                'Run: pip install openai')
+        raise AIError('The openai package is not installed. '
+                      'Run: pip install openai')
+    except AIError:
+        raise
     except Exception as e:
         # Never leak the API key or internal details.
-        return 'AI request failed: ' + str(getattr(e, 'message', e))[:200]
+        raise AIError('AI request failed: ' + str(getattr(e, 'message', e))[:200])
 
 
 @app.get('/api/ai-config')
