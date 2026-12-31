@@ -624,43 +624,30 @@ def _split_wav(wav_path: str, tmpdir: str):
 
 def _transcribe_piece(base_url: str, api_key: str, model: str,
                       piece_path: str) -> str:
-    """Send one WAV piece to the Qwen3-ASR (llama.cpp) server and return
-    its transcript.
+    """Send one WAV piece to the ASR server and return its transcript.
 
-    Qwen3-ASR on llama.cpp is driven through the chat completions endpoint
-    with an `input_audio` content part. The audio is sent inline as a
-    base64 data URI, so the server does not need access to any file:
-
-        POST /v1/chat/completions
-        {"model": "...", "messages": [{"role": "user", "content": [
-            {"type": "input_audio",
-             "input_audio": {"data": "data:audio/wav;base64,...."}}]}],
-         "max_tokens": 4096}
+    Uses the standard OpenAI-compatible /audio/transcriptions endpoint
+    (multipart upload), which is what Unsloth Studio and llama.cpp both
+    expose for speech-to-text models.
     """
-    import base64
     import requests
-    with open(piece_path, 'rb') as f:
-        audio_b64 = base64.b64encode(f.read()).decode('ascii')
-    payload = {
-        'model': model,
-        'messages': [{'role': 'user', 'content': [
-            {'type': 'input_audio',
-             'input_audio': {'data': 'data:audio/wav;base64,' + audio_b64}}]}],
-        'max_tokens': 4096,
-    }
-    headers = {'Content-Type': 'application/json'}
+    url = base_url.rstrip('/') + '/audio/transcriptions'
+    headers = {}
     if api_key:
         headers['Authorization'] = 'Bearer ' + api_key
-    url = base_url.rstrip('/') + '/chat/completions'
-    resp = requests.post(url, json=payload, headers=headers, timeout=600)
+    with open(piece_path, 'rb') as f:
+        resp = requests.post(
+            url,
+            headers=headers,
+            files={'file': (os.path.basename(piece_path), f, 'audio/wav')},
+            data={'model': model, 'language': 'fa'},
+            timeout=600)
     if resp.status_code != 200:
         raise AIError('ASR server error %d: %s'
                       % (resp.status_code, resp.text[:200]))
     data = resp.json()
-    try:
-        return (data['choices'][0]['message']['content'] or '').strip()
-    except (KeyError, IndexError, TypeError):
-        raise AIError('Unexpected ASR server response.')
+    text = (data.get('text') or '').strip()
+    return text
 
 
 @app.post('/api/transcribe')
