@@ -34,7 +34,7 @@ if not defined PYCMD (
 )
 
 rem --- 2) Make sure the required packages are installed ---
-%PYCMD% -c "import fastapi, uvicorn, itsdangerous, openai" >nul 2>nul
+%PYCMD% -c "import fastapi, uvicorn, itsdangerous, openai, requests, numpy, imageio_ffmpeg" >nul 2>nul
 if errorlevel 1 (
     echo  First-time setup: installing required packages...
     echo  This happens only once and needs internet.

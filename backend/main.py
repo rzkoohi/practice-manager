@@ -1,7 +1,21 @@
 """FastAPI application: REST API + static frontend, localhost-only."""
 import os
+import io
+import re
+import wave
+import glob
+import time
 import secrets
+import shutil
+import subprocess
+import tempfile
+import urllib.parse
 from datetime import date
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -463,6 +477,285 @@ def ai_config_save(request: Request, body: Dict[str, str]):
     require_login(request)
     require_csrf(request)
     db.save_ai_cred(
+        server_url=(body.get('server_url') or '').strip(),
+        api_key=(body.get('api_key') or '').strip(),
+        model=(body.get('model') or '').strip(),
+    )
+    return {'ok': True}
+
+
+# ---------------------------------------------------------------------------
+# Voice to text: audio preparation + chunked transcription
+# ---------------------------------------------------------------------------
+# Pipeline: user file -> WAV 16-bit PCM 16 kHz mono -> split into pieces of
+# at most CHUNK_SECONDS -> transcribe each piece with the configured ASR
+# server -> append results. The user's original file is never touched or
+# deleted; only the temporary pieces are removed at the end.
+
+CHUNK_SECONDS = 300          # 5 minutes per piece
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024   # 500 MB safety limit
+
+
+def _find_ffmpeg():
+    """Locate an ffmpeg executable. Checked in order:
+    1. bundled next to the app (ffmpeg.exe)
+    2. the imageio-ffmpeg package (installed via requirements.txt —
+       it ships a real ffmpeg binary, so no separate install is needed)
+    3. ffmpeg on the system PATH
+    4. common install locations
+    Returns None when nothing is found.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, 'ffmpeg.exe'),
+        os.path.join(here, 'ffmpeg'),
+        os.path.join(os.path.dirname(here), 'ffmpeg.exe'),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:
+        pass
+    found = shutil.which('ffmpeg')
+    if found:
+        return found
+    for prog in ('C:\\ffmpeg\\bin\\ffmpeg.exe',
+                 'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe'):
+        if os.path.isfile(prog):
+            return prog
+    return None
+
+
+def _decode_to_wav16k(audio: bytes, ext: str, tmpdir: str) -> str:
+    """Decode any supported audio file to WAV 16-bit PCM 16 kHz mono.
+
+    WAV files are converted with the stdlib only; other formats need
+    ffmpeg. Returns the path of the prepared WAV file.
+    """
+    out_path = os.path.join(tmpdir, 'full_16k.wav')
+
+    if ext == '.wav':
+        # Decode with the stdlib wave module, then resample/mix/downmix
+        # with numpy. No external tools needed.
+        if np is None:
+            raise AIError('numpy is required to process WAV files. '
+                          'Run: pip install numpy')
+        with wave.open(io.BytesIO(audio), 'rb') as w:
+            n_ch = w.getnchannels()
+            sampwidth = w.getsampwidth()
+            framerate = w.getframerate()
+            n_frames = w.getnframes()
+            raw = w.readframes(n_frames)
+        if sampwidth != 2:
+            raise AIError('Only 16-bit WAV files are supported.')
+        data = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768.0
+        if n_ch > 1:  # mix down to mono
+            data = data.reshape(-1, n_ch).mean(axis=1)
+        # Linear resample to 16 kHz.
+        if framerate != 16000:
+            n_out = int(round(len(data) * 16000.0 / framerate))
+            if n_out <= 0:
+                raise AIError('Audio file is empty.')
+            x_old = np.linspace(0.0, 1.0, num=len(data), endpoint=False,
+                                dtype=np.float64)
+            x_new = np.linspace(0.0, 1.0, num=n_out, endpoint=False,
+                                dtype=np.float64)
+            data = np.interp(x_new * (len(data) - 1), x_old * (len(data) - 1),
+                             data).astype(np.float32)
+        pcm = (np.clip(data, -1.0, 1.0) * 32767.0).astype('<i2')
+        with wave.open(out_path, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(pcm.tobytes())
+        return out_path
+
+    # Other formats (mp3, m4a, ogg, flac, webm, ...) need ffmpeg.
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        raise AIError('This audio format needs ffmpeg, which was not found. '
+                      'Please convert the file to WAV first, or install '
+                      'ffmpeg and put it next to the app.')
+    src_path = os.path.join(tmpdir, 'source' + ext)
+    with open(src_path, 'wb') as f:
+        f.write(audio)
+    proc = subprocess.run(
+        [ffmpeg, '-y', '-i', src_path,
+         '-ar', '16000', '-ac', '1', '-sample_fmt', 's16',
+         '-c:a', 'pcm_s16le', out_path],
+        capture_output=True, timeout=1800)
+    if proc.returncode != 0 or not os.path.isfile(out_path):
+        raise AIError('Audio conversion failed. Please try a WAV file.')
+    return out_path
+
+
+def _split_wav(wav_path: str, tmpdir: str):
+    """Split a WAV file into pieces of at most CHUNK_SECONDS.
+
+    Returns a list of piece paths. The input file is never modified or
+    deleted. Pieces are named part_000.wav, part_001.wav, ...
+    """
+    with wave.open(wav_path, 'rb') as w:
+        framerate = w.getframerate()
+        n_frames = w.getnframes()
+        chunk_frames = CHUNK_SECONDS * framerate
+        pieces = []
+        index = 0
+        start = 0
+        while start < n_frames:
+            w.setpos(start)
+            frames = w.readframes(min(chunk_frames, n_frames - start))
+            piece_path = os.path.join(tmpdir, 'part_%03d.wav' % index)
+            with wave.open(piece_path, 'wb') as out:
+                out.setnchannels(w.getnchannels())
+                out.setsampwidth(w.getsampwidth())
+                out.setframerate(framerate)
+                out.writeframes(frames)
+            pieces.append(piece_path)
+            index += 1
+            start += chunk_frames
+    return pieces
+
+
+def _transcribe_piece(base_url: str, api_key: str, model: str,
+                      piece_path: str) -> str:
+    """Send one WAV piece to the Qwen3-ASR (llama.cpp) server and return
+    its transcript.
+
+    Qwen3-ASR on llama.cpp is driven through the chat completions endpoint
+    with an `input_audio` content part. The audio is sent inline as a
+    base64 data URI, so the server does not need access to any file:
+
+        POST /v1/chat/completions
+        {"model": "...", "messages": [{"role": "user", "content": [
+            {"type": "input_audio",
+             "input_audio": {"data": "data:audio/wav;base64,...."}}]}],
+         "max_tokens": 4096}
+    """
+    import base64
+    import requests
+    with open(piece_path, 'rb') as f:
+        audio_b64 = base64.b64encode(f.read()).decode('ascii')
+    payload = {
+        'model': model,
+        'messages': [{'role': 'user', 'content': [
+            {'type': 'input_audio',
+             'input_audio': {'data': 'data:audio/wav;base64,' + audio_b64}}]}],
+        'max_tokens': 4096,
+    }
+    headers = {'Content-Type': 'application/json'}
+    if api_key:
+        headers['Authorization'] = 'Bearer ' + api_key
+    url = base_url.rstrip('/') + '/chat/completions'
+    resp = requests.post(url, json=payload, headers=headers, timeout=600)
+    if resp.status_code != 200:
+        raise AIError('ASR server error %d: %s'
+                      % (resp.status_code, resp.text[:200]))
+    data = resp.json()
+    try:
+        return (data['choices'][0]['message']['content'] or '').strip()
+    except (KeyError, IndexError, TypeError):
+        raise AIError('Unexpected ASR server response.')
+
+
+@app.post('/api/transcribe')
+async def transcribe(request: Request):
+    """Receive a voice file, convert it to WAV 16 kHz mono, split it into
+    pieces of at most 5 minutes, transcribe each piece with the configured
+    ASR server and return the appended transcript.
+
+    The original file is never modified or deleted. Temporary pieces are
+    removed after the whole file is done.
+    """
+    require_login(request)
+    cred = db.load_asr_cred()
+    if not (cred.get('server_url') and cred.get('model')):
+        raise AIError('Voice to text is not configured yet. Please set the '
+                      'server URL and model name in Settings → Voice to text.')
+    audio = await request.body()
+    if not audio:
+        raise AIError('No audio received.')
+    if len(audio) > MAX_UPLOAD_BYTES:
+        raise AIError('The file is too large (limit 500 MB).')
+
+    # Keep the user's file extension to pick the decoder. Never trust it
+    # for anything else — it is only used as a suffix in the temp dir.
+    fname = request.headers.get('x-file-name', '') or ''
+    try:
+        fname = urllib.parse.unquote(fname)
+    except Exception:
+        pass
+    ext = os.path.splitext(fname)[1].lower()
+    if ext not in ('.wav', '.mp3', '.m4a', '.ogg', '.flac', '.webm', '.opus'):
+        ext = '.wav'
+
+    # The audio is sent inline (base64) in the request, so the ASR server
+    # never needs access to our files. Pieces live in a local temp dir and
+    # are removed when the whole file is done.
+    tmpdir = tempfile.mkdtemp(prefix='pm_asr_')
+    pieces = []
+    try:
+        # 1-2. Convert to WAV 16 kHz mono and split into <= 5 min pieces.
+        wav_path = _decode_to_wav16k(audio, ext, tmpdir)
+        pieces = _split_wav(wav_path, tmpdir)
+        if not pieces:
+            raise AIError('The audio file is empty.')
+
+        # 3-4. Transcribe piece by piece and append the results.
+        server_url = cred['server_url']
+        api_key = cred.get('api_key') or ''
+        model = cred['model']
+        parts = []
+        errors = []
+        for i, piece in enumerate(pieces):
+            try:
+                text = _transcribe_piece(server_url, api_key, model, piece)
+                if text:
+                    parts.append(text)
+            except Exception as e:
+                msg = str(getattr(e, 'message', e))[:200]
+                errors.append('Part %d: %s' % (i + 1, msg))
+            # Be gentle with the server between pieces.
+            time.sleep(0.2)
+
+        # 6. Report errors inside the transcript field (they are returned
+        # as part of the text, prefixed with a warning line).
+        result = '\n'.join(parts)
+        if errors:
+            warn = '⚠ ' + ' | '.join(errors)
+            result = (warn + '\n' + result) if result else warn
+        if not result:
+            raise AIError('No transcript could be produced.')
+        return {'text': result, 'pieces': len(pieces)}
+    finally:
+        # 5. Remove the temporary pieces (and the converted WAV). The
+        # user's original file was never stored here, so it is safe.
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@app.get('/api/asr-config')
+def asr_config(request: Request):
+    require_login(request)
+    cred = db.load_asr_cred()
+    key = cred.get('api_key', '')
+    return {
+        'server_url': cred.get('server_url', ''),
+        'model': cred.get('model', ''),
+        'has_api_key': bool(key),
+        'api_key_masked': (key[:4] + '…' + key[-4:]) if len(key) > 8 else '',
+    }
+
+
+@app.put('/api/asr-config')
+def asr_config_save(request: Request, body: Dict[str, str]):
+    require_login(request)
+    require_csrf(request)
+    db.save_asr_cred(
         server_url=(body.get('server_url') or '').strip(),
         api_key=(body.get('api_key') or '').strip(),
         model=(body.get('model') or '').strip(),

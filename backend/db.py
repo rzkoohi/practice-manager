@@ -290,9 +290,46 @@ class Database:
             return {}
 
     def save_ai_cred(self, server_url: str, api_key: str, model: str):
+        # Preserve any extra sections (e.g. 'asr') already in the file.
+        data = {}
+        try:
+            with open(self.ai_cred_path, encoding='utf-8') as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                data = old
+        except (OSError, ValueError):
+            pass
+        data.update({'server_url': server_url, 'api_key': api_key,
+                     'model': model})
         with open(self.ai_cred_path, 'w', encoding='utf-8') as f:
-            json.dump({'server_url': server_url, 'api_key': api_key,
-                       'model': model}, f, indent=2)
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        try:
+            os.chmod(self.ai_cred_path, 0o600)
+        except OSError:
+            pass
+
+    # -- ASR (voice-to-text) credentials, stored in the 'asr' section of
+    # the same ai_cred file -------------------------------------------------
+    def load_asr_cred(self) -> dict:
+        """Read the asr section (server_url / api_key / model)."""
+        cred = self.load_ai_cred()
+        asr = cred.get('asr')
+        return asr if isinstance(asr, dict) else {}
+
+    def save_asr_cred(self, server_url: str, api_key: str, model: str):
+        """Write the asr section, preserving the top-level LLM credentials."""
+        data = {}
+        try:
+            with open(self.ai_cred_path, encoding='utf-8') as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                data = old
+        except (OSError, ValueError):
+            pass
+        data['asr'] = {'server_url': server_url, 'api_key': api_key,
+                       'model': model}
+        with open(self.ai_cred_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
         try:
             os.chmod(self.ai_cred_path, 0o600)
         except OSError:

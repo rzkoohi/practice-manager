@@ -86,10 +86,19 @@
   // stale-token 403s and added no security for a localhost-only app.
   async function api(path, opts) {
     opts = opts || {};
+    const headers = Object.assign({}, opts.headers);
+    let body;
+    if (opts.raw) {
+      // Raw binary body (e.g. audio upload) — no JSON wrapping.
+      body = opts.body;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = opts.body ? JSON.stringify(opts.body) : undefined;
+    }
     const res = await fetch('/api' + path, {
       method: opts.method || 'GET',
-      headers: { 'Content-Type': 'application/json' },
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      headers,
+      body,
       credentials: 'same-origin',
     });
     if (res.status === 401) { renderLogin(); throw new Error('unauthorized'); }
@@ -238,6 +247,7 @@
       ['calendar', t('calendar'), 'M8 2v4M16 2v4M3 8h18M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z'],
       ['payments', t('payments'), 'M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6'],
       ['chat', t('ai_chat'), 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z'],
+      ['asr', t('asr_settings'), 'M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3zM19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8'],
       ['settings', t('settings'), 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z'],
     ];
     $('#app').innerHTML =
@@ -289,6 +299,7 @@
       else if (S.route.page === 'calendar') await renderCalendar(main);
       else if (S.route.page === 'payments') await renderPayments(main);
       else if (S.route.page === 'chat') await renderChat(main);
+      else if (S.route.page === 'asr') await renderAsr(main);
       else if (S.route.page === 'settings') await renderSettings(main);
       else await renderDashboard(main);
     } catch (e) {
@@ -1323,7 +1334,79 @@
       paint(messages, false);
       refreshConvList();
     };
+    // Pick up a transcript sent from the Voice-to-text page.
+    try {
+      const pending = sessionStorage.getItem('pm_asr_pending');
+      if (pending) {
+        sessionStorage.removeItem('pm_asr_pending');
+        input.value = pending;
+        input.focus();
+      }
+    } catch (e) { /* ignore */ }
     $('#chat-input').focus();
+  }
+
+
+  // ------------------------------------------------------------ Voice to text
+  // The user picks a voice file; it is sent to the configured ASR server
+  // (Settings → Voice to text). The transcript can be copied or sent to
+  // the AI chat.
+  async function renderAsr(main) {
+    main.innerHTML =
+      '<div class="page-header"><div>' +
+        '<div class="page-title">' + esc(t('asr_settings')) + '</div>' +
+        '<div class="page-sub">' + esc(t('asr_sub')) + '</div></div></div>' +
+      '<div class="settings-section"><div class="card card-pad">' +
+        '<div class="kv-inline">' +
+          '<input type="file" id="asr-file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm">' +
+          '<button class="btn btn-primary" id="asr-go">' + esc(t('asr_convert')) + '</button>' +
+        '</div>' +
+        '<div class="muted mt" id="asr-status"></div>' +
+      '</div></div>' +
+      '<div class="settings-section"><div class="card card-pad">' +
+        '<h3>' + esc(t('asr_result')) + '</h3>' +
+        '<textarea id="asr-text" rows="8" style="width:100%" dir="' + (isFa() ? 'rtl' : 'ltr') + '" placeholder="' + esc(t('asr_placeholder')) + '"></textarea>' +
+        '<div class="kv-inline mt">' +
+          '<button class="btn btn-primary btn-sm" id="asr-copy">' + esc(t('asr_copy')) + '</button>' +
+          '<button class="btn btn-sm" id="asr-to-chat">' + esc(t('asr_to_chat')) + '</button>' +
+        '</div>' +
+      '</div></div>';
+
+    const fileEl = $('#asr-file');
+    const goBtn = $('#asr-go');
+    const status = $('#asr-status');
+    const textEl = $('#asr-text');
+
+    goBtn.onclick = async () => {
+      const file = fileEl.files && fileEl.files[0];
+      if (!file) { status.textContent = t('asr_no_file'); return; }
+      goBtn.disabled = true;
+      status.textContent = t('asr_transcribing');
+      try {
+        const res = await api('/transcribe', {
+          method: 'POST', body: file, raw: true,
+          headers: { 'X-File-Name': encodeURIComponent(file.name) },
+        });
+        textEl.value = res.text || '';
+        status.textContent = textEl.value ? t('asr_done') : t('asr_empty_result');
+      } catch (e) {
+        status.textContent = e.message;
+      }
+      goBtn.disabled = false;
+    };
+
+    $('#asr-copy').onclick = async () => {
+      if (!textEl.value) return;
+      try { await navigator.clipboard.writeText(textEl.value); toast(t('saved'), 'ok'); }
+      catch (e) { textEl.select(); document.execCommand('copy'); }
+    };
+
+    $('#asr-to-chat').onclick = () => {
+      if (!textEl.value) return;
+      // Stash the transcript for the chat page to pick up, then navigate.
+      try { sessionStorage.setItem('pm_asr_pending', textEl.value); } catch (e) { /* ignore */ }
+      navigate('chat');
+    };
   }
 
 
@@ -1345,6 +1428,16 @@
         '</div>' +
         '<div class="muted" id="ai-key-status"></div>' +
         '<button class="btn btn-primary btn-sm mt" id="ai-save">' + esc(t('save')) + '</button>' +
+      '</div></div>' +
+      '<div class="settings-section"><div class="card card-pad">' +
+        '<h3>' + esc(t('asr_settings')) + '</h3>' +
+        '<div class="form-grid" style="max-width:520px">' +
+          fieldHTML({ id: 'asr-url', label: t('ai_server_url'), type: 'text', full: true, placeholder: 'https://api.example.com/v1' }) +
+          fieldHTML({ id: 'asr-key', label: t('ai_api_key'), type: 'password', full: true }) +
+          fieldHTML({ id: 'asr-model', label: t('ai_model'), type: 'text', full: true, placeholder: 'whisper-large-v3' }) +
+        '</div>' +
+        '<div class="muted" id="asr-key-status"></div>' +
+        '<button class="btn btn-primary btn-sm mt" id="asr-save">' + esc(t('save')) + '</button>' +
       '</div></div>' +
       '<div class="settings-section"><div class="card card-pad">' +
         '<h3>' + esc(t('date_settings')) + '</h3>' +
@@ -1411,6 +1504,28 @@
         const cfg = await api('/ai-config');
         $('#ai-key-status').textContent = cfg.has_api_key
           ? t('ai_key_set') + ' ' + cfg.api_key_masked : '';
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    // Voice-to-text (ASR) configuration (server URL, API key, model)
+    try {
+      const acfg = await api('/asr-config');
+      $('#asr-url').value = acfg.server_url || '';
+      $('#asr-model').value = acfg.model || '';
+      $('#asr-key-status').textContent = acfg.has_api_key
+        ? t('ai_key_set') + ' ' + acfg.api_key_masked : '';
+    } catch (e) { /* asr section stays empty */ }
+    $('#asr-save').onclick = async () => {
+      try {
+        const body = { server_url: $('#asr-url').value.trim(),
+                       model: $('#asr-model').value.trim() };
+        const key = $('#asr-key').value;
+        if (key) body.api_key = key;   // leave blank to keep the saved key
+        await api('/asr-config', { method: 'PUT', body });
+        $('#asr-key').value = '';
+        toast(t('saved'), 'ok');
+        const acfg = await api('/asr-config');
+        $('#asr-key-status').textContent = acfg.has_api_key
+          ? t('ai_key_set') + ' ' + acfg.api_key_masked : '';
       } catch (e) { toast(e.message, 'error'); }
     };
     $('#tag-add').onclick = () => tagForm(null, refreshAll);
